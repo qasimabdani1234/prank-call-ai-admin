@@ -1,0 +1,1011 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<title>Prank Call AI · Admin</title>
+<!--
+  Small admin panel for the data the mobile app shows.
+  One static file: it talks to Supabase directly with the public (anon) key, and the
+  database only lets users listed in public.admins change anything
+  (supabase/migrations/20261212001000_admin.sql). The service-role key is never used here.
+  Run locally:  ./scripts/admin-panel.sh      Docs: docs/ADMIN_PANEL.md
+-->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script src="config.js"></script>
+<style>
+  :root {
+    --bg: #F5F4FB; --panel: #FFFFFF; --line: #E5E2F2; --text: #17142E; --muted: #6C6988;
+    --primary: #6A48F5; --primary-soft: #EFEBFF; --pink: #F0357A; --danger: #D92D4B;
+    --ok: #0E9F6E; --warn: #B7791F; --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  .hidden { display: none !important; }
+
+  /* Sign-in */
+  .auth { min-height: 100%; display: grid; place-items: center; padding: 24px; }
+  .auth-card { width: 100%; max-width: 400px; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 32px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; }
+  .brand img { width: 36px; height: 36px; border-radius: 10px; }
+  .auth h1 { font-size: 22px; margin: 22px 0 6px; }
+  .auth p { color: var(--muted); margin: 0 0 20px; }
+
+  /* Layout */
+  .app { display: grid; grid-template-columns: 230px 1fr; min-height: 100%; }
+  .side { background: var(--panel); border-right: 1px solid var(--line); padding: 20px 14px; display: flex; flex-direction: column; gap: 4px; position: sticky; top: 0; height: 100vh; }
+  .side .brand { padding: 4px 8px 18px; }
+  .nav { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 10px; border: 0; background: none; text-align: left; cursor: pointer; color: var(--muted); font-weight: 600; }
+  .nav:hover { background: var(--bg); color: var(--text); }
+  .nav.active { background: var(--primary-soft); color: var(--primary); }
+  .nav .count { margin-left: auto; background: var(--pink); color: #fff; border-radius: 999px; font-size: 11px; padding: 1px 7px; }
+  .side .spacer { flex: 1; }
+  .who { font-size: 12px; color: var(--muted); padding: 8px 12px; word-break: break-all; }
+  main { padding: 28px 32px 60px; min-width: 0; }
+  .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+  .head h2 { margin: 0; font-size: 22px; }
+  .head p { margin: 4px 0 0; color: var(--muted); max-width: 640px; }
+
+  /* Controls */
+  .btn { border: 1px solid var(--line); background: var(--panel); border-radius: 10px; padding: 8px 14px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  .btn:hover { border-color: #CFCAE6; }
+  .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .btn.primary:hover { filter: brightness(1.06); }
+  .btn.danger { color: var(--danger); }
+  .btn.small { padding: 5px 9px; font-size: 13px; }
+  td.actions .btn { margin-left: 2px; }
+  .btn:disabled { opacity: .55; cursor: default; }
+  .btn.block { width: 100%; padding: 11px 14px; }
+  label.field { display: block; margin-bottom: 14px; }
+  label.field > span { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 5px; }
+  label.field small { display: block; color: var(--muted); font-size: 12px; margin-top: 4px; }
+  input[type=text], input[type=email], input[type=password], input[type=number], select, textarea {
+    width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; background: #fff; outline: none;
+  }
+  input:focus, select:focus, textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+  textarea { min-height: 110px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  input[type=color] { width: 100%; height: 38px; border: 1px solid var(--line); border-radius: 10px; padding: 3px; background: #fff; }
+  .check { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-weight: 600; }
+  .check input { width: 16px; height: 16px; accent-color: var(--primary); }
+  .search { max-width: 260px; }
+
+  /* Table */
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); padding: 11px 10px; border-bottom: 1px solid var(--line); background: #FBFAFE; white-space: nowrap; }
+  td { padding: 11px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th:first-child, td:first-child { padding-left: 16px; } th:last-child, td:last-child { padding-right: 16px; }
+  td code { font-size: 12.5px; word-break: break-all; }
+  tr:last-child td { border-bottom: 0; }
+  tr.row:hover td { background: #FBFAFE; }
+  td.actions { text-align: right; white-space: nowrap; }
+  .muted { color: var(--muted); }
+  .swatch { width: 34px; height: 34px; border-radius: 10px; flex: none; }
+  .cell-main { display: flex; align-items: center; gap: 12px; min-width: 190px; }
+  .cell-main b { display: block; }
+  .pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #EEEDF5; color: var(--muted); margin-right: 4px; }
+  .pill.on { background: #E3F6EE; color: var(--ok); }
+  .pill.off { background: #FDECEF; color: var(--danger); }
+  .pill.tag { background: var(--primary-soft); color: var(--primary); }
+  .empty { padding: 40px; text-align: center; color: var(--muted); }
+
+  /* Overview */
+  .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 14px; margin-bottom: 20px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; }
+  .stat span { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .4px; }
+  .stat b { display: block; font-size: 26px; margin-top: 4px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .list { padding: 6px 18px 14px; }
+  .list h3 { font-size: 14px; margin: 12px 0 8px; }
+  .list div { display: flex; justify-content: space-between; padding: 6px 0; border-top: 1px solid var(--line); }
+
+  /* Dialog */
+  .veil { position: fixed; inset: 0; background: rgba(23,20,46,.45); display: grid; place-items: start center; padding: 40px 16px; overflow-y: auto; z-index: 10; }
+  .dialog { width: 100%; max-width: 720px; background: var(--panel); border-radius: 16px; }
+  .dialog header { display: flex; justify-content: space-between; align-items: center; padding: 18px 24px; border-bottom: 1px solid var(--line); }
+  .dialog header h3 { margin: 0; font-size: 17px; }
+  .dialog .body { padding: 20px 24px 6px; }
+  .dialog footer { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 24px 20px; }
+  .grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 0 14px; }
+  .grid > * { grid-column: span 6; }
+  .grid > .w3 { grid-column: span 3; } .grid > .w2 { grid-column: span 2; }
+  .group { grid-column: span 6; font-weight: 700; margin: 8px 0 12px; padding-top: 14px; border-top: 1px solid var(--line); }
+
+  .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--text); color: #fff; padding: 10px 16px; border-radius: 10px; z-index: 20; max-width: 90vw; }
+  .toast.error { background: var(--danger); }
+  .notice { background: #FFF7E6; border: 1px solid #F3DDAE; color: #7A5A12; border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; }
+
+  @media (max-width: 800px) {
+    .app { grid-template-columns: 1fr; }
+    .side { position: static; height: auto; flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--line); }
+    .side .brand { width: 100%; padding-bottom: 8px; } .side .spacer, .who { display: none; }
+    main { padding: 20px 16px 50px; } .two { grid-template-columns: 1fr; }
+    .grid > .w3, .grid > .w2 { grid-column: span 6; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Sign-in -->
+<section id="auth" class="auth hidden">
+  <div class="auth-card">
+    <div class="brand"><img alt="" id="logo-a" /> Prank Call AI <span class="muted">Admin</span></div>
+
+    <div id="step-email">
+      <h1>Sign in</h1>
+      <p>Admin access only.</p>
+      <label class="field"><span>Email</span><input id="email" type="email" autocomplete="username" placeholder="you@example.com" /></label>
+      <label class="field"><span>Password</span><input id="password" type="password" autocomplete="current-password" /></label>
+      <button class="btn primary block" id="signin">Sign in</button>
+      <p style="margin: 14px 0 0;"><a href="#" id="forgot">Forgot password?</a></p>
+    </div>
+
+    <div id="step-code" class="hidden">
+      <h1>Reset password</h1>
+      <p>If <b id="sent-to"></b> is the admin account, a 6-digit code is on its way to that inbox.</p>
+      <label class="field"><span>Code from the email</span><input id="code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" /></label>
+      <label class="field"><span>New password</span><input id="new-password" type="password" autocomplete="new-password" /><small>At least 10 characters.</small></label>
+      <button class="btn primary block" id="reset">Set new password</button>
+      <p style="margin: 14px 0 0;"><a href="#" id="back">Back to sign in</a></p>
+    </div>
+
+    <div id="step-denied" class="hidden">
+      <h1>No admin access</h1>
+      <p><b id="denied-email"></b> is signed in, but it is not on the admin list.</p>
+      <button class="btn block" id="denied-out">Sign out</button>
+    </div>
+  </div>
+</section>
+
+<!-- App -->
+<section id="app" class="app hidden">
+  <aside class="side">
+    <div class="brand"><img alt="" id="logo-b" /> Prank Call AI</div>
+    <button class="nav" data-view="overview">Overview</button>
+    <button class="nav" data-view="users">Users</button>
+    <button class="nav" data-view="calls">Calls</button>
+    <button class="nav" data-view="refunds">Refunds <span class="count hidden" id="refund-count"></span></button>
+    <button class="nav" data-view="categories">Characters</button>
+    <button class="nav" data-view="countries">Countries</button>
+    <button class="nav" data-view="products">Products</button>
+    <button class="nav" data-view="app_config">Settings</button>
+    <button class="nav" data-view="reports">Reports <span class="count hidden" id="report-count"></span></button>
+    <button class="nav" data-view="messages">Messages <span class="count hidden" id="message-count"></span></button>
+    <div class="spacer"></div>
+    <div class="who" id="who"></div>
+    <button class="nav" id="signout">Sign out</button>
+  </aside>
+  <main id="main"></main>
+</section>
+
+<div id="veil" class="veil hidden"></div>
+<div id="toast" class="toast hidden"></div>
+
+<script>
+(() => {
+  const CONFIG = window.ADMIN_CONFIG || {};
+  const $ = (id) => document.getElementById(id);
+  const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+
+  if (!CONFIG.supabaseUrl || !CONFIG.supabaseAnonKey) {
+    document.body.innerHTML = '<div class="auth"><div class="auth-card"><h1>Not configured</h1><p>admin/config.js is missing. Run <code>./scripts/admin-panel.sh</code> from the project folder; it writes that file from the linked Supabase project.</p></div></div>';
+    return;
+  }
+  const db = supabase.createClient(CONFIG.supabaseUrl, CONFIG.supabaseAnonKey);
+  const LOGO = `${CONFIG.supabaseUrl}/storage/v1/object/public/brand/email/logo-v2.png`;
+  $('logo-a').src = LOGO; $('logo-b').src = LOGO;
+
+  // ---------------------------------------------------------------- helpers
+  let toastTimer;
+  function toast(message, isError) {
+    const el = $('toast');
+    el.textContent = message; el.className = 'toast' + (isError ? ' error' : '');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.add('hidden'), isError ? 6000 : 2600);
+  }
+  function explain(error) {
+    const text = error?.message || String(error);
+    if (error?.code === '23503') return 'This is used by existing calls, so it cannot be deleted. Use "Deactivate" instead: it disappears from the app.';
+    if (error?.code === '23505') return 'That id already exists. Choose a different one.';
+    if (error?.code === '23514') return 'A value is not allowed (check ids, colours such as #7C5CFF, prices and ratings). ' + text;
+    if (error?.code === '42501') return 'You are not allowed to do that.';
+    if (/cannot_change_self/.test(text)) return 'You cannot deactivate your own account.';
+    if (/cannot_change_admin/.test(text)) return 'An admin account cannot be deactivated here.';
+    if (/not_admin/.test(text)) return 'Your account no longer has admin access.';
+    if (/refund_already_decided/.test(text)) return 'This request has already been decided.';
+    if (/recording_not_found/.test(text)) return 'This call has no recording (it was not answered, or the recording has been deleted).';
+    return text;
+  }
+  const getPath = (row, path) => path.split('.').reduce((value, key) => (value == null ? undefined : value[key]), row);
+  function setPath(row, path, value) {
+    const keys = path.split('.'); let target = row;
+    keys.slice(0, -1).forEach((key) => { if (typeof target[key] !== 'object' || target[key] === null) target[key] = {}; target = target[key]; });
+    target[keys[keys.length - 1]] = value;
+  }
+  async function busy(button, work) {
+    const label = button.textContent; button.disabled = true; button.textContent = 'Please wait…';
+    try { return await work(); } finally { button.disabled = false; button.textContent = label; }
+  }
+
+  // ----------------------------------------------------------------- tables
+  const VOICES = ['Elliot', 'Cole', 'Harry', 'Rohan', 'Spencer', 'Hana', 'Kylie', 'Lily', 'Neha', 'Paige', 'Savannah'];
+  const ICONS = ['pizza', 'alien', 'broken_heart', 'trophy', 'grandpa', 'phone_swirl', 'robot', 'megaphone', 'compass', 'chef_hat', 'paw_star', 'hourglass', 'house', 'ring', 'tie', 'grad_cap', 'backpack', 'heart', 'heart_arrow'];
+  const onOff = (value) => `<span class="pill ${value ? 'on' : 'off'}">${value ? 'Active' : 'Deactivated'}</span>`;
+
+  const TABLES = {
+    categories: {
+      title: 'Characters', one: 'character', key: 'id', order: 'sort_order',
+      intro: 'The prank characters shown on the Home screen. Changes appear in the app the next time it loads the list. Featured and Trending are picked automatically every hour from real calls (most called this week, and most completed calls with few reports this month) once there are enough calls; until then, and when auto_shelves_enabled is off in Settings, your own ticks are used.',
+      extraButton: { label: 'Refresh shelves now', run: refreshShelves },
+      search: (row) => `${row.id} ${row.name} ${row.tagline}`,
+      columns: [
+        ['Character', (row) => `<div class="cell-main"><div class="swatch" style="background:linear-gradient(135deg, ${esc(row.gradient_from)}, ${esc(row.gradient_to)})"></div><div><b>${esc(row.name)}</b><span class="muted">${esc(row.tagline)}</span></div></div>`],
+        ['Id', (row) => `<code>${esc(row.id)}</code>`],
+        ['Shelves', (row) => ['is_featured:Featured', 'is_trending:Trending', 'is_new:New'].filter((item) => row[item.split(':')[0]]).map((item) => `<span class="pill tag">${item.split(':')[1]}</span>`).join('') || '<span class="muted">All characters</span>'],
+        ['Rating', (row) => esc(row.age_rating)],
+        ['Order', (row) => esc(row.sort_order)],
+        ['Status', (row) => onOff(row.enabled)],
+      ],
+      blank: { id: '', name: '', tagline: '', icon: 'pizza', accent_color: '#7C5CFF', gradient_from: '#7C5CFF', gradient_to: '#FF4D8D', default_voice: { provider: 'vapi', voiceId: 'Elliot' }, system_prompt_template: '', opening_line: '', i18n: {}, languages: ['en'], age_rating: '12+', enabled: true, is_featured: false, is_trending: false, is_new: true, sort_order: 100, description: '' },
+      fields: [
+        { key: 'id', label: 'Id', type: 'text', width: 'w3', createOnly: true, help: 'Lowercase letters, numbers and _ only. Cannot be changed later.' },
+        { key: 'name', label: 'Name', type: 'text', width: 'w3' },
+        { key: 'tagline', label: 'Tagline', type: 'text', help: 'One short line under the name.' },
+        { key: 'description', label: 'Description (what happens in this call)', type: 'textarea', rows: 3, prose: true, help: 'One or two sentences shown to the user before they start the call. Up to 300 characters.' },
+        { key: 'icon', label: 'Icon', type: 'select', options: ICONS, width: 'w3', help: 'Icons are drawn inside the app; a new drawing needs an app update.' },
+        { key: 'age_rating', label: 'Age rating', type: 'select', options: ['4+', '9+', '12+', '17+'], width: 'w3' },
+        { key: 'gradient_from', label: 'Card colour 1', type: 'color', width: 'w2' },
+        { key: 'gradient_to', label: 'Card colour 2', type: 'color', width: 'w2' },
+        { key: 'accent_color', label: 'Accent colour', type: 'color', width: 'w2' },
+        { group: 'What the AI says' },
+        { key: 'opening_line', label: 'Opening line', type: 'textarea', rows: 3, help: 'The first thing the character says. The recording notice is added automatically.' },
+        { key: 'sample_url', label: 'Sample recording', type: 'audio', nullIfEmpty: true, help: 'A short recording people can listen to before they call (there is no free call). Choose an audio file (m4a or mp3, up to 2 MB) to upload it, or paste an https link. Leave empty for no sample. Save the character after uploading.' },
+        { key: 'system_prompt_template', label: 'Personality (system prompt)', type: 'textarea', rows: 9, help: 'Describe the character only. The safety rules and the "this was an AI comedy call" disclosure are always added by the backend and cannot be removed here.' },
+        { key: 'default_voice.voiceId', label: 'Voice', type: 'select', options: VOICES, width: 'w3', help: 'Low-cost Vapi voices. Premium voice providers are not offered: they can double the cost of every call, and the backend replaces them with a low-cost voice anyway.' },
+        { key: 'languages', label: 'Call languages', type: 'list', width: 'w3', help: 'Comma separated, e.g. en, ur' },
+        { group: 'Where it shows' },
+        { key: 'enabled', label: 'Active (visible in the app)', type: 'bool', width: 'w3' },
+        { key: 'is_featured', label: 'Featured', type: 'bool', width: 'w3' },
+        { key: 'is_trending', label: 'Trending', type: 'bool', width: 'w3' },
+        { key: 'is_new', label: 'New', type: 'bool', width: 'w3' },
+        { key: 'sort_order', label: 'Order (smaller shows first)', type: 'number', width: 'w3' },
+        { group: 'Urdu' },
+        { key: 'i18n.ur.name', label: 'Name (Urdu)', type: 'text', width: 'w3', rtl: true },
+        { key: 'i18n.ur.tagline', label: 'Tagline (Urdu)', type: 'text', width: 'w3', rtl: true },
+        { key: 'i18n.ur.description', label: 'Description (Urdu)', type: 'textarea', rows: 3, rtl: true, prose: true },
+        { key: 'i18n.ur.opening_line', label: 'Opening line (Urdu)', type: 'textarea', rows: 2, rtl: true },
+        { group: 'Roman Urdu' },
+        { key: 'i18n.ur-Latn.name', label: 'Name (Roman Urdu)', type: 'text', width: 'w3' },
+        { key: 'i18n.ur-Latn.tagline', label: 'Tagline (Roman Urdu)', type: 'text', width: 'w3' },
+        { key: 'i18n.ur-Latn.description', label: 'Description (Roman Urdu)', type: 'textarea', rows: 3, prose: true },
+        { key: 'i18n.ur-Latn.opening_line', label: 'Opening line (Roman Urdu)', type: 'textarea', rows: 2 },
+      ],
+    },
+    countries: {
+      title: 'Countries', one: 'country', key: 'code', order: 'sort_order',
+      intro: 'Where calls are allowed and what a call costs. Credits per call are worked out from the estimated cost (one credit for every started $0.25, so no call is sold below its cost).',
+      search: (row) => `${row.code} ${row.name} ${row.dial_code}`,
+      extraButton: { label: 'Cost check', run: showCostReport },
+      columns: [
+        ['Country', (row) => `<div class="cell-main"><div style="font-size:24px">${esc(row.flag)}</div><div><b>${esc(row.name)}</b><span class="muted">${esc(row.code)} · ${esc(row.dial_code)}</span></div></div>`],
+        ['Est. cost', (row) => '$' + Number(row.est_cost_usd).toFixed(2)],
+        ['Credits', (row) => `<b>${esc(row.credits_per_call)}</b>`],
+        ['Status', (row) => onOff(row.enabled)],
+      ],
+      blank: { code: '', name: '', dial_code: '+', flag: '', enabled: false, est_cost_usd: 0.25, carrier: 'telnyx', fallback_carrier: null, recording_notice_required: true, sort_order: 100, notes: '' },
+      readOnly: ['credits_per_call'],
+      fields: [
+        { key: 'code', label: 'Country code', type: 'text', width: 'w2', createOnly: true, help: 'Two capital letters, e.g. DE' },
+        { key: 'name', label: 'Name', type: 'text', width: 'w2' },
+        { key: 'dial_code', label: 'Dial code', type: 'text', width: 'w2', help: 'e.g. +49' },
+        { key: 'flag', label: 'Flag emoji', type: 'text', width: 'w2' },
+        { key: 'est_cost_usd', label: 'Estimated cost of one call (USD)', type: 'number', step: '0.01', width: 'w2' },
+        { key: 'sort_order', label: 'Order', type: 'number', width: 'w2' },
+        { key: 'enabled', label: 'Active (calls allowed)', type: 'bool', width: 'w3', help: 'Check the local rules on recorded and automated calls before enabling a country.' },
+        { key: 'recording_notice_required', label: 'Recording notice required', type: 'bool', width: 'w3' },
+        { key: 'notes', label: 'Notes', type: 'textarea', rows: 2 },
+      ],
+    },
+    products: {
+      title: 'Products', one: 'product', key: 'id', order: 'sort_order',
+      intro: 'Credit packs and subscriptions in the Store. The id must be the same product id in App Store Connect, Google Play and RevenueCat, and the stores decide the price the user really pays.',
+      search: (row) => `${row.id} ${row.title}`,
+      columns: [
+        ['Product', (row) => `<b>${esc(row.title)}</b><br><code class="muted">${esc(row.id)}</code>`],
+        ['Type', (row) => esc(row.type)],
+        ['Credits', (row) => `<b>${esc(row.credits)}</b>`],
+        ['Base price', (row) => '$' + Number(row.price_usd).toFixed(2)],
+        ['Badge', (row) => (row.badge ? `<span class="pill tag">${esc(row.badge)}</span>` : '')],
+        ['Status', (row) => onOff(row.enabled)],
+      ],
+      blank: { id: '', type: 'consumable', credits: 5, price_usd: 1.99, title: '', badge: '', sort_order: 100, enabled: true },
+      fields: [
+        { key: 'id', label: 'Store product id', type: 'text', width: 'w3', createOnly: true },
+        { key: 'title', label: 'Title', type: 'text', width: 'w3' },
+        { key: 'type', label: 'Type', type: 'select', options: ['consumable', 'subscription'], width: 'w2' },
+        { key: 'credits', label: 'Credits', type: 'number', width: 'w2' },
+        { key: 'price_usd', label: 'Base price (USD)', type: 'number', step: '0.01', width: 'w2' },
+        { key: 'badge', label: 'Badge', type: 'text', width: 'w3', nullIfEmpty: true, help: 'Optional, e.g. "Best value"' },
+        { key: 'sort_order', label: 'Order', type: 'number', width: 'w3' },
+        { key: 'enabled', label: 'Active (shown in the Store)', type: 'bool' },
+      ],
+    },
+    app_config: {
+      title: 'Settings', one: 'setting', key: 'key', order: 'key', noDelete: true, noCreate: true,
+      intro: 'Limits and switches read by the backend and the app. Values are JSON: numbers as 5, switches as true or false, text in "quotes".',
+      search: (row) => `${row.key} ${row.description}`,
+      columns: [
+        ['Setting', (row) => `<b>${esc(row.key)}</b><br><span class="muted">${esc(row.description)}</span>`],
+        ['Value', (row) => `<code>${esc(JSON.stringify(row.value))}</code>`],
+        ['Visible to the app', (row) => (row.is_public ? '<span class="pill on">Yes</span>' : '<span class="pill">Backend only</span>')],
+      ],
+      fields: [
+        { key: 'key', label: 'Setting', type: 'text', createOnly: true },
+        { key: 'value', label: 'Value (JSON)', type: 'json', rows: 2 },
+        { key: 'description', label: 'Description', type: 'text' },
+      ],
+    },
+  };
+
+  async function showCostReport() {
+    const { data, error } = await db.rpc('admin_cost_report');
+    if (error) { toast(explain(error), true); return; }
+    const money = (value) => (value === null ? '<span class="muted">no calls yet</span>' : '$' + Number(value).toFixed(3));
+    const losing = data.filter((row) => row.verdict === 'loss');
+    const measured = data.filter((row) => row.completed_calls > 0);
+    const rows = [...losing, ...data.filter((row) => row.verdict !== 'loss' && row.completed_calls > 0)];
+    const many = (count, one, more) => (count === 1 ? one : more);
+    const veil = $('veil');
+    veil.innerHTML = `<div class="dialog"><header><h3>Cost check</h3><button class="btn small" id="close">Close</button></header>
+      <div class="body">
+        <p class="muted" style="margin-top:0">What a call earns (credits x the net value of a credit after store fees) against what it costs. "Vapi cost" is the average Vapi billed for completed calls to that country. The carrier's per-minute price is on top and comes from the estimate, so keep the estimates in line with your carrier's price list (scripts/functions-test/import-carrier-rates.mjs).</p>
+        <div class="notice" style="${losing.length ? '' : 'background:#E3F6EE;border-color:#BFE8D6;color:#0B6B4B'}">${losing.length
+          ? `<b>${losing.length} ${many(losing.length, 'country is', 'countries are')} sold below cost.</b> Raise the estimated cost (credits follow) or deactivate ${many(losing.length, 'it', 'them')}.`
+          : `<b>No country is sold below cost.</b> ${measured.length} ${many(measured.length, 'country has', 'countries have')} real calls so far; the others are judged on estimates only.`}</div>
+        ${rows.length ? `<div class="card"><div class="scroll"><table><thead><tr><th>Country</th><th>Calls</th><th>Vapi cost</th><th>Estimate</th><th>Credits</th><th>Earns</th><th></th></tr></thead><tbody>${
+          rows.map((row) => `<tr class="row"><td><b>${esc(row.name)}</b>${row.enabled ? '' : ' <span class="pill off">Deactivated</span>'}</td><td>${esc(row.completed_calls)}</td><td>${money(row.avg_vapi_cost_usd)}</td><td>$${Number(row.est_cost_usd).toFixed(3)}</td><td>${esc(row.credits_per_call)}</td><td>$${Number(row.earns_usd).toFixed(2)}</td>
+            <td><span class="pill ${row.verdict === 'loss' ? 'off' : 'on'}">${row.verdict === 'loss' ? 'Loss' : 'OK'}</span></td></tr>`).join('')
+        }</tbody></table></div></div>` : '<p class="muted">No completed calls with a recorded cost yet. In test mode calls cost nothing, so this fills in once real calls run.</p>'}
+      </div><footer><button class="btn primary" id="cancel">Done</button></footer></div>`;
+    veil.classList.remove('hidden');
+    const close = () => veil.classList.add('hidden');
+    $('close').addEventListener('click', close); $('cancel').addEventListener('click', close);
+  }
+
+  async function refreshShelves() {
+    const { data, error } = await db.rpc('admin_refresh_shelves');
+    if (error) { toast(explain(error), true); return; }
+    if (!data.enabled) toast('Automatic shelves are switched off in Settings (auto_shelves_enabled).');
+    else if (data.calls_last_7_days < data.needed) toast(`Not enough calls yet (${data.calls_last_7_days} this week, ${data.needed} needed). Your own ticks stay in use.`);
+    else toast('Featured and Trending updated from real calls.');
+    renderTable();
+  }
+
+  const state = { view: 'overview', rows: [], filter: '' };
+
+  // ---------------------------------------------------------------- render
+  function setView(view) {
+    state.view = view; state.filter = '';
+    document.querySelectorAll('.nav[data-view]').forEach((button) => button.classList.toggle('active', button.dataset.view === view));
+    if (view === 'overview') return renderOverview();
+    if (view === 'reports') return renderReports();
+    if (view === 'messages') return renderMessages();
+    if (view === 'users') return renderUsers();
+    if (view === 'calls') return renderCalls();
+    if (view === 'refunds') return renderRefunds();
+    return renderTable();
+  }
+
+  async function renderTable() {
+    const table = TABLES[state.view];
+    const main = $('main');
+    main.innerHTML = `<div class="head"><div><h2>${table.title}</h2><p>${table.intro}</p></div>
+      <div style="display:flex; gap:10px;">
+        <input type="text" class="search" id="filter" placeholder="Search" />
+        ${table.extraButton ? `<button class="btn" id="extra">${table.extraButton.label}</button>` : ''}
+        ${table.noCreate ? '' : `<button class="btn primary" id="add">Add ${table.one}</button>`}
+      </div></div><div class="card"><div class="scroll" id="rows"><div class="empty">Loading…</div></div></div>`;
+    // Buttons work at once, before the rows have arrived.
+    state.rows = [];
+    $('filter').addEventListener('input', (event) => { state.filter = event.target.value.toLowerCase(); drawRows(); });
+    if (!table.noCreate) $('add').addEventListener('click', () => openForm(null));
+    if (table.extraButton) $('extra').addEventListener('click', (event) => busy(event.target, table.extraButton.run));
+    const view = state.view;
+    const { data, error } = await db.from(view).select('*').order(table.order);
+    if (state.view !== view) return;
+    if (error) { $('rows').innerHTML = `<div class="empty">${esc(explain(error))}</div>`; return; }
+    state.rows = data;
+    drawRows();
+  }
+
+  function drawRows() {
+    const table = TABLES[state.view];
+    const rows = state.rows.filter((row) => !state.filter || table.search(row).toLowerCase().includes(state.filter));
+    if (!rows.length) { $('rows').innerHTML = '<div class="empty">Nothing here yet.</div>'; return; }
+    $('rows').innerHTML = `<table><thead><tr>${table.columns.map(([title]) => `<th>${title}</th>`).join('')}<th></th></tr></thead><tbody>${
+      rows.map((row) => `<tr class="row">${table.columns.map(([, cell]) => `<td>${cell(row)}</td>`).join('')}
+        <td class="actions">${'enabled' in row ? `<button class="btn small" data-toggle="${esc(row[table.key])}">${row.enabled ? 'Deactivate' : 'Activate'}</button>` : ''}
+        <button class="btn small" data-edit="${esc(row[table.key])}">Edit</button>
+        ${table.noDelete ? '' : `<button class="btn small danger" data-delete="${esc(row[table.key])}">Delete</button>`}</td></tr>`).join('')
+    }</tbody></table>`;
+    $('rows').querySelectorAll('[data-edit]').forEach((button) => button.addEventListener('click', () => openForm(state.rows.find((row) => String(row[table.key]) === button.dataset.edit))));
+    $('rows').querySelectorAll('[data-delete]').forEach((button) => button.addEventListener('click', () => removeRow(button.dataset.delete)));
+    $('rows').querySelectorAll('[data-toggle]').forEach((button) => button.addEventListener('click', () => busy(button, async () => {
+      const row = state.rows.find((item) => String(item[table.key]) === button.dataset.toggle);
+      const { data, error } = await db.from(state.view).update({ enabled: !row.enabled }).eq(table.key, row[table.key]).select();
+      if (error || !data.length) { toast(error ? explain(error) : 'Nothing was changed.', true); return; }
+      row.enabled = !row.enabled;
+      toast(row.enabled ? 'Activated: visible in the app' : 'Deactivated: hidden from the app');
+      drawRows();
+    })));
+  }
+
+  function fieldHtml(field, row, isNew) {
+    if (field.group) return `<div class="group">${field.group}</div>`;
+    const value = getPath(row, field.key);
+    const id = 'f-' + field.key.replace(/[^a-z0-9]/gi, '_');
+    const locked = field.createOnly && !isNew ? 'disabled' : '';
+    const dir = field.rtl ? 'dir="rtl"' : '';
+    const help = field.help ? `<small>${field.help}</small>` : '';
+    const wrap = (inner) => `<label class="field ${field.width || ''}"><span>${field.label}</span>${inner}${help}</label>`;
+    switch (field.type) {
+      case 'bool': return `<div class="${field.width || ''}"><label class="check"><input type="checkbox" id="${id}" ${value ? 'checked' : ''} /> ${field.label}</label>${field.help ? `<small class="muted" style="display:block;margin:-4px 0 12px 24px;">${field.help}</small>` : ''}</div>`;
+      case 'select': return wrap(`<select id="${id}" ${locked}>${(value && !field.options.includes(String(value)) ? [String(value), ...field.options] : field.options).map((option) => `<option value="${esc(option)}" ${String(value ?? '') === option ? 'selected' : ''}>${esc(option || '(none)')}</option>`).join('')}</select>`);
+      case 'color': return wrap(`<input type="color" id="${id}" value="${esc(value || '#7C5CFF')}" />`);
+      case 'number': return wrap(`<input type="number" id="${id}" step="${field.step || '1'}" value="${esc(value)}" ${locked} />`);
+      case 'textarea': return wrap(`<textarea id="${id}" rows="${field.rows || 4}" style="min-height:0${field.prose ? ';font-family:inherit;font-size:14px' : ''}" ${dir}>${esc(value)}</textarea>`);
+      case 'json': return wrap(`<textarea id="${id}" rows="${field.rows || 3}" style="min-height:0">${esc(value === undefined ? '' : JSON.stringify(value))}</textarea>`);
+      case 'audio': return wrap(`<input type="text" id="${id}" value="${esc(value)}" placeholder="https://..." />
+        ${value ? `<audio controls preload="none" src="${esc(value)}" style="display:block;margin-top:8px;width:100%"></audio>` : ''}
+        <input type="file" accept="audio/mp4,audio/x-m4a,audio/mpeg,.m4a,.mp3" style="margin-top:8px" onchange="uploadSample(this, '${id}', '${esc(row.id ?? '')}')" />`);
+      case 'list': return wrap(`<input type="text" id="${id}" value="${esc((value || []).join(', '))}" />`);
+      default: return wrap(`<input type="text" id="${id}" value="${esc(value)}" ${locked} ${dir} />`);
+    }
+  }
+
+  // Uploads a sample recording to the public "samples" bucket and puts its link in the field.
+  window.uploadSample = async (input, fieldId, characterId) => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) { toast('The file is larger than 2 MB.', true); input.value = ''; return; }
+    const extension = /\.mp3$/i.test(file.name) ? 'mp3' : 'm4a';
+    const name = `${(characterId || 'character').replace(/[^a-z0-9_]/gi, '')}-${Date.now()}.${extension}`;
+    toast('Uploading…');
+    const { error } = await db.storage.from('samples').upload(name, file, { contentType: extension === 'mp3' ? 'audio/mpeg' : 'audio/mp4', upsert: true });
+    if (error) { toast(explain(error), true); return; }
+    $(fieldId).value = db.storage.from('samples').getPublicUrl(name).data.publicUrl;
+    toast('Uploaded. Press Save to use it.');
+  };
+
+  function readForm(table, original, isNew) {
+    const row = JSON.parse(JSON.stringify(original));
+    for (const field of table.fields) {
+      if (field.group || (field.createOnly && !isNew)) continue;
+      const el = $('f-' + field.key.replace(/[^a-z0-9]/gi, '_'));
+      let value;
+      if (field.type === 'bool') value = el.checked;
+      else if (field.type === 'number') { value = Number(el.value); if (el.value === '' || Number.isNaN(value)) throw new Error(`${field.label}: enter a number.`); }
+      else if (field.type === 'json') { try { value = JSON.parse(el.value); } catch { throw new Error(`${field.label}: this is not valid JSON.`); } }
+      else if (field.type === 'list') value = el.value.split(',').map((item) => item.trim()).filter(Boolean);
+      else value = el.value.trim();
+      if (field.nullIfEmpty && value === '') value = null;
+      // Empty translations are removed so the app falls back to English.
+      if (field.key.startsWith('i18n.') && value === '') {
+        const [, locale, key] = field.key.split('.');
+        if (row.i18n?.[locale]) { delete row.i18n[locale][key]; if (!Object.keys(row.i18n[locale]).length) delete row.i18n[locale]; }
+        continue;
+      }
+      setPath(row, field.key, value);
+    }
+    if (row.default_voice && typeof row.default_voice === 'object') row.default_voice = { provider: 'vapi', voiceId: row.default_voice.voiceId };
+    (table.readOnly || []).concat(['created_at', 'updated_at']).forEach((key) => delete row[key]);
+    return row;
+  }
+
+  function openForm(existing) {
+    const table = TABLES[state.view];
+    const isNew = !existing;
+    const row = existing || table.blank;
+    const veil = $('veil');
+    veil.innerHTML = `<div class="dialog"><header><h3>${isNew ? 'Add' : 'Edit'} ${table.one}</h3><button class="btn small" id="close">Close</button></header>
+      <div class="body"><div class="grid">${table.fields.map((field) => fieldHtml(field, row, isNew)).join('')}</div></div>
+      <footer><button class="btn" id="cancel">Cancel</button><button class="btn primary" id="save">Save</button></footer></div>`;
+    veil.classList.remove('hidden');
+    const close = () => veil.classList.add('hidden');
+    $('close').addEventListener('click', close); $('cancel').addEventListener('click', close);
+    $('save').addEventListener('click', (event) => busy(event.target, async () => {
+      let payload;
+      try { payload = readForm(table, row, isNew); } catch (error) { toast(error.message, true); return; }
+      const request = isNew
+        ? db.from(state.view).insert(payload).select()
+        : db.from(state.view).update(payload).eq(table.key, existing[table.key]).select();
+      const { data, error } = await request;
+      if (error) { toast(explain(error), true); return; }
+      if (!data.length) { toast('Nothing was saved. Your account may have lost admin access.', true); return; }
+      close(); toast('Saved'); renderTable();
+    }));
+  }
+
+  async function removeRow(key) {
+    const table = TABLES[state.view];
+    if (!confirm(`Delete ${table.one} "${key}"? This cannot be undone.`)) return;
+    const { data, error } = await db.from(state.view).delete().eq(table.key, key).select();
+    if (error) { toast(explain(error), true); return; }
+    if (!data.length) { toast('Nothing was deleted.', true); return; }
+    toast('Deleted'); renderTable();
+  }
+
+  async function renderOverview() {
+    const main = $('main');
+    main.innerHTML = '<div class="head"><div><h2>Overview</h2><p>Live totals from the database.</p></div><button class="btn" id="refresh">Refresh</button></div><div id="overview"><div class="empty">Loading…</div></div>';
+    $('refresh').addEventListener('click', renderOverview);
+    const [{ data, error }, health] = await Promise.all([
+      db.rpc('admin_overview'),
+      fetch(`${CONFIG.supabaseUrl}/functions/v1/health`).then((response) => response.json()).catch(() => null),
+    ]);
+    if (error) { $('overview').innerHTML = `<div class="empty">${esc(explain(error))}</div>`; return; }
+    const stat = (label, value) => `<div class="stat"><span>${label}</span><b>${esc(value)}</b></div>`;
+    const statuses = Object.entries(data.calls_by_status).sort((a, b) => b[1] - a[1]);
+    const configured = health?.configured ? Object.entries(health.configured) : [];
+    $('overview').innerHTML = `
+      ${health?.dry_run ? '<div class="notice"><b>Test mode is on.</b> The backend simulates calls: no phone rings and nothing is charged. Set DRY_RUN=false after the voice keys are added.</div>' : ''}
+      <div class="stats">${stat('Users', data.users)}${stat('New users, 7 days', data.users_last_7_days)}${stat('Calls', data.calls)}${stat('Calls, 24 hours', data.calls_last_24h)}${stat('Credits held by users', data.credits_outstanding)}${stat('Purchases', data.purchases)}${stat('Open reports', data.open_reports)}</div>
+      <div class="two">
+        <div class="card list"><h3>Calls by status</h3>${statuses.map(([name, total]) => `<div><span>${esc(name)}</span><b>${esc(total)}</b></div>`).join('') || '<div><span class="muted">No calls yet</span></div>'}
+          <h3>Most used characters</h3>${data.top_characters.map((item) => `<div><span>${esc(item.id)}</span><b>${esc(item.calls)}</b></div>`).join('') || '<div><span class="muted">No calls yet</span></div>'}</div>
+        <div class="card list"><h3>Backend services</h3>${configured.map(([name, ready]) => `<div><span>${esc(name.replace(/_/g, ' '))}</span><span class="pill ${ready ? 'on' : 'off'}">${ready ? 'Connected' : 'Not set up'}</span></div>`).join('') || '<div><span class="muted">Could not reach the backend</span></div>'}</div>
+      </div>`;
+    setReportCount(data.open_reports);
+  }
+
+  function setReportCount(count) {
+    const badge = $('report-count'); badge.textContent = count; badge.classList.toggle('hidden', !count);
+  }
+
+  async function renderReports() {
+    const main = $('main');
+    main.innerHTML = '<div class="head"><div><h2>Reports</h2><p>Calls that users reported. Set a status and a short note once you have looked at one.</p></div></div><div class="card"><div class="scroll" id="rows"><div class="empty">Loading…</div></div></div>';
+    const { data, error } = await db.from('reports').select('*').order('created_at', { ascending: false }).limit(200);
+    if (error) { $('rows').innerHTML = `<div class="empty">${esc(explain(error))}</div>`; return; }
+    setReportCount(data.filter((row) => row.status === 'open').length);
+    if (!data.length) { $('rows').innerHTML = '<div class="empty">No reports. Good news.</div>'; return; }
+    const statuses = ['open', 'reviewing', 'resolved', 'dismissed'];
+    $('rows').innerHTML = `<table><thead><tr><th>Reported</th><th>Reason</th><th>Details</th><th>Status</th><th>Note</th><th></th></tr></thead><tbody>${
+      data.map((row) => `<tr class="row"><td>${esc(new Date(row.created_at).toLocaleString())}<br><code class="muted">${esc(String(row.call_id).slice(0, 8))}</code></td>
+        <td>${esc(String(row.reason).replace(/_/g, ' '))}</td><td style="max-width:260px">${esc(row.details)}</td>
+        <td><select data-status="${row.id}">${statuses.map((status) => `<option ${status === row.status ? 'selected' : ''}>${status}</option>`).join('')}</select></td>
+        <td><input type="text" data-note="${row.id}" value="${esc(row.resolution)}" placeholder="What was done" /></td>
+        <td class="actions"><button class="btn small" data-save="${row.id}">Save</button></td></tr>`).join('')
+    }</tbody></table>`;
+    $('rows').querySelectorAll('[data-save]').forEach((button) => button.addEventListener('click', () => busy(button, async () => {
+      const id = button.dataset.save;
+      const status = $('rows').querySelector(`[data-status="${id}"]`).value;
+      const resolution = $('rows').querySelector(`[data-note="${id}"]`).value.trim() || null;
+      const { data: saved, error: saveError } = await db.from('reports').update({ status, resolution }).eq('id', id).select();
+      if (saveError || !saved.length) { toast(saveError ? explain(saveError) : 'Nothing was saved.', true); return; }
+      toast('Saved'); renderReports();
+    })));
+  }
+
+  // -------------------------------------------------------------- messages
+  // Written by anyone on the public "Contact us" page. Reply from your own email.
+  function setMessageCount(count) {
+    const badge = $('message-count');
+    badge.textContent = count; badge.classList.toggle('hidden', !count);
+  }
+  async function renderMessages() {
+    const main = $('main');
+    main.innerHTML = '<div class="head"><div><h2>Messages</h2><p>Sent from the public Contact us page; each one is also emailed to you. Reply to the person from your own email, then tick the message as handled. Requests to block a number or delete a recording come here too.</p></div></div><div class="card"><div class="scroll" id="rows"><div class="empty">Loading…</div></div></div>';
+    const { data, error } = await db.from('contact_messages').select('*').order('created_at', { ascending: false }).limit(200);
+    if (error) { $('rows').innerHTML = `<div class="empty">${esc(explain(error))}</div>`; return; }
+    setMessageCount(data.filter((row) => !row.handled).length);
+    if (!data.length) { $('rows').innerHTML = '<div class="empty">No messages yet.</div>'; return; }
+    $('rows').innerHTML = `<table><thead><tr><th>Received</th><th>From</th><th>Message</th><th>Handled</th><th>Note</th><th></th></tr></thead><tbody>${
+      data.map((row) => `<tr class="row"><td>${esc(new Date(row.created_at).toLocaleString())}${row.emailed ? '' : '<br><span class="pill off">Not emailed</span>'}</td>
+        <td>${esc(row.name ?? '')}<br><a href="mailto:${esc(row.email)}">${esc(row.email)}</a></td>
+        <td style="max-width:360px;white-space:pre-wrap">${esc(row.message)}</td>
+        <td><input type="checkbox" data-handled="${row.id}" ${row.handled ? 'checked' : ''} /></td>
+        <td><input type="text" data-msgnote="${row.id}" value="${esc(row.note ?? '')}" placeholder="What was done" /></td>
+        <td class="actions"><button class="btn small" data-msgsave="${row.id}">Save</button> <button class="btn small danger" data-msgdelete="${row.id}">Delete</button></td></tr>`).join('')
+    }</tbody></table>`;
+    $('rows').querySelectorAll('[data-msgsave]').forEach((button) => button.addEventListener('click', () => busy(button, async () => {
+      const id = button.dataset.msgsave;
+      const handled = $('rows').querySelector(`[data-handled="${id}"]`).checked;
+      const note = $('rows').querySelector(`[data-msgnote="${id}"]`).value.trim() || null;
+      const { data: saved, error: saveError } = await db.from('contact_messages').update({ handled, note }).eq('id', id).select();
+      if (saveError || !saved.length) { toast(saveError ? explain(saveError) : 'Nothing was saved.', true); return; }
+      toast('Saved'); renderMessages();
+    })));
+    $('rows').querySelectorAll('[data-msgdelete]').forEach((button) => button.addEventListener('click', () => busy(button, async () => {
+      if (!confirm('Delete this message for good?')) return;
+      const { error: deleteError } = await db.from('contact_messages').delete().eq('id', button.dataset.msgdelete);
+      if (deleteError) { toast(explain(deleteError), true); return; }
+      toast('Deleted'); renderMessages();
+    })));
+  }
+
+  // ----------------------------------------------------------------- calls
+  const CALLS_PER_PAGE = 50;
+  const calls = { search: '', page: 0, user: null, rows: [] };
+  const STATUS_TONE = { completed: 'on', failed: 'off', no_answer: '', busy: '', voicemail: '', canceled: '' };
+  const statusPill = (status) => `<span class="pill ${STATUS_TONE[status] ?? 'tag'}">${esc(String(status).replace(/_/g, ' '))}</span>`;
+  const seconds = (value) => (value === null || value === undefined ? '<span class="muted">-</span>' : `${esc(value)}s`);
+
+  async function renderCalls() {
+    const main = $('main');
+    main.innerHTML = `<div class="head"><div><h2>Calls</h2><p>Every call placed through the app: who called, which number, when, with which character, how it ended, and the recording. Phone numbers and recordings belong to people who are not your users, so open them only when you need to (each recording you play is written to the audit log).</p></div>
+      <input type="text" class="search" id="call-search" placeholder="Email, number, character or status" value="${esc(calls.search)}" /></div>
+      <div id="call-filter"></div>
+      <div class="card"><div class="scroll" id="rows"><div class="empty">Loading…</div></div></div>
+      <div id="pager" style="display:flex; gap:10px; align-items:center; justify-content:flex-end; margin-top:12px;"></div>`;
+    let timer;
+    $('call-search').addEventListener('input', (event) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { calls.search = event.target.value.trim(); calls.page = 0; drawCalls(); }, 300);
+    });
+    drawCalls();
+  }
+
+  async function drawCalls() {
+    $('call-filter').innerHTML = calls.user
+      ? `<div class="notice" style="display:flex; justify-content:space-between; align-items:center;"><span>Showing calls by <b>${esc(calls.user.email)}</b></span><button class="btn small" id="clear-user">Show everyone</button></div>` : '';
+    if (calls.user) $('clear-user').addEventListener('click', () => { calls.user = null; calls.page = 0; drawCalls(); });
+    const { data, error } = await db.rpc('admin_list_calls', {
+      p_user_id: calls.user ? calls.user.id : null, p_search: calls.search || null, p_limit: CALLS_PER_PAGE, p_offset: calls.page * CALLS_PER_PAGE,
+    });
+    if (state.view !== 'calls') return;
+    if (error) { $('rows').innerHTML = `<div class="empty">${esc(explain(error))}</div>`; return; }
+    calls.rows = data;
+    if (!data.length) { $('rows').innerHTML = `<div class="empty">${calls.search || calls.user ? 'No call matches.' : 'No calls yet.'}</div>`; $('pager').innerHTML = ''; return; }
+    const total = Number(data[0].total);
+    $('rows').innerHTML = `<table><thead><tr><th>When</th><th>User</th><th>Called</th><th>Character</th><th>Status</th><th>Length</th><th>Credits</th><th></th></tr></thead><tbody>${
+      data.map((row) => `<tr class="row"><td>${when(row.created_at)}</td>
+        <td>${row.user_email ? esc(row.user_email) : '<span class="muted">deleted account</span>'}</td>
+        <td><b>${esc(row.to_e164)}</b><br><span class="muted">${esc(row.country_name ?? row.country_code)}${row.callee_name ? ' · ' + esc(row.callee_name) : ''}</span></td>
+        <td>${esc(row.category_name ?? row.category_id)}</td>
+        <td>${statusPill(row.status)}${row.reports > 0 ? ' <span class="pill off">Reported</span>' : ''}</td>
+        <td>${seconds(row.duration_seconds)}</td>
+        <td>${row.is_free ? '<span class="pill tag">Free</span>' : esc(row.credits_charged)}${row.refunded ? ' <span class="muted">refunded</span>' : ''}</td>
+        <td class="actions"><button class="btn small" data-call="${row.id}">${row.has_recording ? 'Details & recording' : 'Details'}</button></td></tr>`).join('')
+    }</tbody></table>`;
+    const pages = Math.ceil(total / CALLS_PER_PAGE);
+    $('pager').innerHTML = `<span class="muted">${total} call${total === 1 ? '' : 's'}</span>` + (pages > 1
+      ? `<button class="btn small" id="prev" ${calls.page === 0 ? 'disabled' : ''}>Previous</button><span class="muted">Page ${calls.page + 1} of ${pages}</span><button class="btn small" id="next" ${calls.page >= pages - 1 ? 'disabled' : ''}>Next</button>` : '');
+    if (pages > 1) {
+      $('prev').addEventListener('click', () => { calls.page -= 1; drawCalls(); });
+      $('next').addEventListener('click', () => { calls.page += 1; drawCalls(); });
+    }
+    $('rows').querySelectorAll('[data-call]').forEach((button) => button.addEventListener('click', () => openCall(calls.rows.find((row) => row.id === button.dataset.call))));
+  }
+
+  function openCall(row) {
+    // To the second here: ringing, answer and end are often within the same minute.
+    const when = (value) => (value ? new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'medium' }) : '<span class="muted">-</span>');
+    const line = (label, value) => `<div><span class="muted">${label}</span><span style="text-align:right; max-width:62%; overflow-wrap:anywhere;">${value}</span></div>`;
+    const text = (value) => (value === null || value === undefined || value === '' ? '<span class="muted">-</span>' : esc(value));
+    const veil = $('veil');
+    veil.innerHTML = `<div class="dialog"><header><h3>Call details</h3><button class="btn small" id="close">Close</button></header>
+      <div class="body">
+        <div class="two" style="margin-bottom:14px;">
+          <div class="card list"><h3>Who and whom</h3>
+            ${line('User', row.user_email ? esc(row.user_email) : '<span class="muted">deleted account</span>')}
+            ${line('Number called', `<b>${esc(row.to_e164)}</b>`)}
+            ${line('Country', text(row.country_name ?? row.country_code))}
+            ${line('Their first name', text(row.callee_name))}
+            ${line('Joke topic', text(row.topic))}
+          </div>
+          <div class="card list"><h3>The call</h3>
+            ${line('Character', text(row.category_name ?? row.category_id))}
+            ${line('Voice style / language', `${text(row.voice_style)} / ${text(row.language)}`)}
+            ${line('Status', statusPill(row.status))}
+            ${line('Ended because', text(row.ended_reason ?? row.error_code))}
+            ${line('Length', seconds(row.duration_seconds))}
+          </div>
+        </div>
+        <div class="two" style="margin-bottom:14px;">
+          <div class="card list"><h3>Times</h3>
+            ${line('Created', when(row.created_at))}
+            ${line('Scheduled for', when(row.scheduled_at))}
+            ${line('Started ringing', when(row.dialing_at))}
+            ${line('Answered', when(row.answered_at))}
+            ${line('Ended', when(row.ended_at))}
+          </div>
+          <div class="card list"><h3>Money</h3>
+            ${line('Charged', row.is_free ? 'Free call' : `${esc(row.credits_charged)} credit${row.credits_charged === 1 ? '' : 's'}`)}
+            ${line('Refunded', row.refunded ? 'Yes' : 'No')}
+            ${line('Our Vapi cost', row.cost_usd === null ? '<span class="muted">-</span>' : '$' + Number(row.cost_usd).toFixed(3))}
+            ${line('Carrier / attempts', `${text(row.carrier)} / ${text(row.attempts)}`)}
+            ${line('Reports', row.reports > 0 ? `<span class="pill off">${esc(row.reports)}</span>` : '0')}
+          </div>
+        </div>
+        ${row.transcript_summary ? `<div class="card list" style="margin-bottom:14px;"><h3>What happened</h3><p style="margin:0 0 8px;">${esc(row.transcript_summary)}</p></div>` : ''}
+        <div class="card list"><h3>Recording</h3>
+          <div id="recording" style="display:block; border:0; padding:4px 0 8px;">${row.has_recording
+            ? `<button class="btn" id="play">Load recording</button> <span class="muted">Kept until ${when(row.recording_expires_at)}${row.deleted_by_user ? ' · the user removed this call from their history' : ''}</span>`
+            : '<span class="muted">No recording: the call was not answered, was too short, the person objected, or it has been deleted.</span>'}</div>
+        </div>
+        <p class="muted" style="font-size:12px; margin:12px 0 0;">Call id ${esc(row.id)}</p>
+      </div><footer><button class="btn primary" id="cancel">Done</button></footer></div>`;
+    veil.classList.remove('hidden');
+    const close = () => { veil.classList.add('hidden'); veil.innerHTML = ''; };
+    $('close').addEventListener('click', close); $('cancel').addEventListener('click', close);
+    if (row.has_recording) {
+      $('play').addEventListener('click', (event) => busy(event.target, async () => {
+        const path = await db.rpc('admin_recording_path', { p_call_id: row.id });
+        if (path.error) { toast(explain(path.error), true); return; }
+        const signed = await db.storage.from('recordings').createSignedUrl(path.data, 300);
+        if (signed.error) { toast('Could not open the recording: ' + signed.error.message, true); return; }
+        $('recording').innerHTML = `<audio controls autoplay style="width:100%" src="${esc(signed.data.signedUrl)}"></audio>`;
+      }));
+    }
+  }
+
+  // --------------------------------------------------------------- refunds
+  const refunds = { status: 'pending' };
+  const REASONS = { no_answer: 'Nobody answered', busy: 'Line was busy', failed: 'The call failed', too_short: 'Answered, but very short', voicemail: 'Reached voicemail' };
+
+  async function refreshRefundCount() {
+    const { data } = await db.rpc('admin_list_refunds', { p_status: 'pending', p_limit: 1, p_offset: 0 });
+    const count = data && data.length ? Number(data[0].total) : 0;
+    const badge = $('refund-count'); badge.textContent = count; badge.classList.toggle('hidden', !count);
+  }
+
+  async function renderRefunds() {
+    const main = $('main');
+    main.innerHTML = `<div class="head"><div><h2>Refunds</h2><p>Nothing is refunded by itself. When a call does not connect (so Vapi and the carrier did not bill us), a request appears here with the call's details. Users cannot ask for refunds themselves. Approve to return the credit (or the free call) to the user, or reject. Users are told a decision takes up to 3 working days, so check this page at least that often.</p></div>
+      <select id="refund-status" style="max-width:190px">
+        <option value="pending">Waiting for you</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="all">All</option>
+      </select></div>
+      <div id="refund-list"><div class="empty">Loading…</div></div>`;
+    $('refund-status').value = refunds.status;
+    $('refund-status').addEventListener('change', (event) => { refunds.status = event.target.value; drawRefunds(); });
+    drawRefunds();
+  }
+
+  async function drawRefunds() {
+    const { data, error } = await db.rpc('admin_list_refunds', { p_status: refunds.status, p_limit: 100, p_offset: 0 });
+    if (state.view !== 'refunds') return;
+    const list = $('refund-list');
+    if (error) { list.innerHTML = `<div class="card"><div class="empty">${esc(explain(error))}</div></div>`; return; }
+    if (refunds.status === 'pending') { const badge = $('refund-count'); const count = data.length ? Number(data[0].total) : 0; badge.textContent = count; badge.classList.toggle('hidden', !count); }
+    if (!data.length) { list.innerHTML = `<div class="card"><div class="empty">${refunds.status === 'pending' ? 'No request is waiting. Well done.' : 'Nothing here.'}</div></div>`; return; }
+    const line = (label, value) => `<div><span class="muted">${label}</span><span style="text-align:right; max-width:64%; overflow-wrap:anywhere;">${value}</span></div>`;
+    const waiting = (created) => {
+      const days = Math.floor((Date.now() - new Date(created).getTime()) / 86400000);
+      return days >= 3 ? `<span class="pill off">Waiting ${days} days</span>` : days >= 1 ? `<span class="pill">Waiting ${days} day${days === 1 ? '' : 's'}</span>` : '<span class="pill tag">New</span>';
+    };
+    list.innerHTML = data.map((row) => `<div class="card" style="margin-bottom:14px;" data-refund="${row.id}">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; padding:14px 18px; border-bottom:1px solid var(--line); background:#FBFAFE;">
+        <div><b>${row.user_email ? esc(row.user_email) : 'deleted account'}</b> <span class="muted">is waiting for</span> <b>${row.is_free ? 'their free call back' : `${esc(row.credits)} credit${row.credits === 1 ? '' : 's'} back`}</b></div>
+        <div>${row.status === 'pending' ? waiting(row.created_at) : `<span class="pill ${row.status === 'approved' ? 'on' : 'off'}">${esc(row.status)}</span>`}</div>
+      </div>
+      <div class="two" style="gap:0;">
+        <div class="list" style="padding-top:2px;"><h3>Why</h3>
+          ${line('Reason', esc(REASONS[row.reason] ?? row.reason))}
+          ${line('Billed to us', row.cost_usd === null || Number(row.cost_usd) === 0 ? 'No (nothing recorded)' : 'Yes, $' + Number(row.cost_usd).toFixed(3))}
+          ${line('Requested', when(row.created_at))}
+          ${line('This user', `${esc(row.user_calls)} call${Number(row.user_calls) === 1 ? '' : 's'}, ${esc(row.user_refunds)} refund${Number(row.user_refunds) === 1 ? '' : 's'} approved before`)}
+        </div>
+        <div class="list" style="padding-top:2px;"><h3>The call</h3>
+          ${line('When', when(row.call_created_at))}
+          ${line('Called', `<b>${esc(row.to_e164)}</b> · ${esc(row.country_name ?? '')}`)}
+          ${line('Character', esc(row.category_name ?? ''))}
+          ${line('Result', `${statusPill(row.call_status)} ${row.ended_reason ? `<span class="muted">${esc(row.ended_reason)}</span>` : ''}`)}
+          ${line('Answered / length', `${row.answered_at ? 'Yes' : 'No'} / ${row.duration_seconds === null ? '-' : esc(row.duration_seconds) + 's'}`)}
+          ${line('It cost us (Vapi)', row.cost_usd === null ? '<span class="muted">nothing recorded</span>' : '$' + Number(row.cost_usd).toFixed(3))}
+        </div>
+      </div>
+      <div style="display:flex; gap:10px; align-items:center; padding:12px 18px; border-top:1px solid var(--line);">
+        ${row.status === 'pending'
+          ? `<input type="text" data-note="${row.id}" placeholder="Note for the user (optional, shown if you reject)" style="flex:1" />
+             <button class="btn" data-open-call="${row.call_id}">Call details</button>
+             <button class="btn danger" data-decide="${row.id}" data-approve="false">Reject</button>
+             <button class="btn primary" data-decide="${row.id}" data-approve="true">Approve refund</button>`
+          : `<span class="muted" style="flex:1">${row.status === 'approved' ? 'Approved' : 'Rejected'} ${when(row.decided_at)}${row.admin_note ? ' · ' + esc(row.admin_note) : ''}</span>
+             <button class="btn" data-open-call="${row.call_id}">Call details</button>`}
+      </div></div>`).join('');
+
+    list.querySelectorAll('[data-decide]').forEach((button) => button.addEventListener('click', async () => {
+      const approve = button.dataset.approve === 'true';
+      const note = list.querySelector(`[data-note="${button.dataset.decide}"]`).value.trim();
+      if (!approve && !confirm('Reject this refund? The credit is not returned and the user sees your note.')) return;
+      await busy(button, async () => {
+        const { error: failed } = await db.rpc('admin_decide_refund', { p_request_id: button.dataset.decide, p_approve: approve, p_note: note || null });
+        if (failed) { toast(explain(failed), true); return; }
+        toast(approve ? 'Refund approved: the credit is back with the user' : 'Request rejected');
+      });
+      drawRefunds(); refreshRefundCount();
+    }));
+    list.querySelectorAll('[data-open-call]').forEach((button) => button.addEventListener('click', () => busy(button, async () => {
+      const { data: found, error: failed } = await db.rpc('admin_list_calls', { p_search: null, p_limit: 200, p_offset: 0 });
+      const row = (found ?? []).find((item) => item.id === button.dataset.openCall);
+      if (failed || !row) { toast(failed ? explain(failed) : 'Open the Calls page to find this call.', true); return; }
+      openCall(row);
+    })));
+  }
+
+  // ----------------------------------------------------------------- users
+  const USERS_PER_PAGE = 50;
+  const users = { search: '', page: 0 };
+  const when = (value) => (value ? new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '<span class="muted">Never</span>');
+
+  async function renderUsers() {
+    const main = $('main');
+    main.innerHTML = `<div class="head"><div><h2>Users</h2><p>Everyone who has signed in to the app. A deactivated user is signed out at once and can neither sign in nor place calls until you activate the account again.</p></div>
+      <input type="text" class="search" id="user-search" placeholder="Search by email" value="${esc(users.search)}" /></div>
+      <div class="card"><div class="scroll" id="rows"><div class="empty">Loading…</div></div></div>
+      <div id="pager" style="display:flex; gap:10px; align-items:center; justify-content:flex-end; margin-top:12px;"></div>`;
+    let timer;
+    $('user-search').addEventListener('input', (event) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { users.search = event.target.value.trim(); users.page = 0; drawUsers(); }, 300);
+    });
+    drawUsers();
+  }
+
+  async function drawUsers() {
+    const { data, error } = await db.rpc('admin_list_users', { p_search: users.search || null, p_limit: USERS_PER_PAGE, p_offset: users.page * USERS_PER_PAGE });
+    if (state.view !== 'users') return;
+    if (error) { $('rows').innerHTML = `<div class="empty">${esc(explain(error))}</div>`; return; }
+    if (!data.length) { $('rows').innerHTML = `<div class="empty">${users.search ? 'No user matches that email.' : 'No users yet.'}</div>`; $('pager').innerHTML = ''; return; }
+    const total = Number(data[0].total);
+    $('rows').innerHTML = `<table><thead><tr><th>Email</th><th>Joined</th><th>Last sign-in</th><th>Calls</th><th>Credits</th><th>Status</th><th></th></tr></thead><tbody>${
+      data.map((row) => `<tr class="row"><td><b>${esc(row.email)}</b>${row.is_admin ? ' <span class="pill tag">Admin</span>' : ''}</td>
+        <td>${when(row.created_at)}</td><td>${when(row.last_sign_in_at)}</td><td>${esc(row.calls)}</td><td>${esc(row.credits)}</td>
+        <td><span class="pill ${row.is_active ? 'on' : 'off'}">${row.is_active ? 'Active' : 'Deactivated'}</span></td>
+        <td class="actions"><button class="btn small" data-calls="${row.id}" data-email="${esc(row.email)}">Calls</button> <button class="btn small" data-credits="${row.id}" data-email="${esc(row.email)}" data-balance="${esc(row.credits)}">Credits</button> ${row.is_admin ? '<span class="muted" title="Admin accounts cannot be deactivated from the panel">Admin account</span>' : `<button class="btn small ${row.is_active ? 'danger' : ''}" data-user="${row.id}" data-email="${esc(row.email)}" data-active="${row.is_active}">${row.is_active ? 'Deactivate' : 'Activate'}</button>`}</td></tr>`).join('')
+    }</tbody></table>`;
+    const pages = Math.ceil(total / USERS_PER_PAGE);
+    $('pager').innerHTML = `<span class="muted">${total} user${total === 1 ? '' : 's'}</span>` + (pages > 1
+      ? `<button class="btn small" id="prev" ${users.page === 0 ? 'disabled' : ''}>Previous</button><span class="muted">Page ${users.page + 1} of ${pages}</span><button class="btn small" id="next" ${users.page >= pages - 1 ? 'disabled' : ''}>Next</button>` : '');
+    if (pages > 1) {
+      $('prev').addEventListener('click', () => { users.page -= 1; drawUsers(); });
+      $('next').addEventListener('click', () => { users.page += 1; drawUsers(); });
+    }
+    $('rows').querySelectorAll('[data-calls]').forEach((button) => button.addEventListener('click', () => {
+      calls.user = { id: button.dataset.calls, email: button.dataset.email }; calls.search = ''; calls.page = 0;
+      setView('calls');
+    }));
+    $('rows').querySelectorAll('[data-credits]').forEach((button) => button.addEventListener('click', () => {
+      openCredits({ id: button.dataset.credits, email: button.dataset.email, balance: Number(button.dataset.balance) });
+    }));
+    $('rows').querySelectorAll('[data-user]').forEach((button) => button.addEventListener('click', async () => {
+      const active = button.dataset.active === 'true';
+      const email = button.dataset.email;
+      if (active && !confirm(`Deactivate ${email}? They will be signed out now and cannot sign in or place calls until you activate the account again.`)) return;
+      await busy(button, async () => {
+        const { error: failed } = await db.rpc('admin_set_user_active', { p_user_id: button.dataset.user, p_active: !active });
+        if (failed) { toast(explain(failed), true); return; }
+        toast(active ? 'User deactivated' : 'User activated');
+      });
+      drawUsers();
+    }));
+  }
+
+  // --------------------------------------------------------------- credits
+  // Add, remove or set one user's credits. Each change is written to the credit ledger.
+  const LEDGER_LABEL = { purchase: 'Purchase', subscription: 'Subscription', reserve: 'Used for a call', refund: 'Returned', free_call: 'Free call used', free_call_restore: 'Free call returned', referral: 'Referral', promo: 'Promo', ad_reward: 'Ad reward', admin_adjust: 'Changed by admin', revoke: 'Store refund' };
+  async function openCredits(user) {
+    const veil = $('veil');
+    const draw = (history) => {
+      veil.innerHTML = `<div class="dialog"><header><h3>Credits: ${esc(user.email)}</h3><button class="btn small" id="close">Close</button></header>
+        <div class="body">
+          <div class="stats" style="margin-bottom:16px"><div class="stat"><span>Current balance</span><b>${esc(user.balance)}</b></div></div>
+          <div class="grid">
+            <label class="field w2"><span>Action</span><select id="credit-action">
+              <option value="add">Add credits</option><option value="remove">Remove credits</option><option value="set">Set balance to</option><option value="clear">Remove all credits</option></select></label>
+            <label class="field w2"><span>Amount</span><input type="number" id="credit-amount" min="0" step="1" value="1" /></label>
+            <label class="field"><span>Note (why)</span><input type="text" id="credit-note" maxlength="200" placeholder="e.g. Goodwill after a failed call" /></label>
+          </div>
+          <p class="muted" id="credit-preview"></p>
+          <h4 style="margin:18px 0 8px">Credit history</h4>
+          ${history === null ? '<div class="empty">Loading…</div>' : history.length ? `<div class="card"><div class="scroll"><table><thead><tr><th>When</th><th>Change</th><th>What</th><th>Note</th></tr></thead><tbody>${
+            history.map((row) => `<tr class="row"><td>${when(row.created_at)}</td><td><b style="color:${row.delta < 0 ? 'var(--danger)' : 'inherit'}">${row.delta > 0 ? '+' : ''}${esc(row.delta)}</b></td>
+              <td>${esc(LEDGER_LABEL[row.type] ?? row.type)}</td><td>${esc(row.note ?? '')}${row.by_email ? ` <span class="muted">by ${esc(row.by_email)}</span>` : ''}</td></tr>`).join('')
+          }</tbody></table></div></div>` : '<div class="empty">No credit history yet.</div>'}
+        </div><footer><button class="btn" id="cancel">Cancel</button><button class="btn primary" id="credit-save">Apply</button></footer></div>`;
+      veil.classList.remove('hidden');
+      const close = () => { veil.classList.add('hidden'); veil.innerHTML = ''; if (state.view === 'users') drawUsers(); };
+      $('close').addEventListener('click', close); $('cancel').addEventListener('click', close);
+      // What the chosen action does to the balance; null when the input is not usable.
+      const delta = () => {
+        const action = $('credit-action').value;
+        const amount = Math.floor(Number($('credit-amount').value));
+        if (action === 'clear') return -user.balance;
+        if (!Number.isFinite(amount) || amount < 0) return null;
+        if (action === 'add') return amount;
+        if (action === 'remove') return -Math.min(amount, user.balance);
+        return amount - user.balance;
+      };
+      const preview = () => {
+        $('credit-amount').disabled = $('credit-action').value === 'clear';
+        const change = delta();
+        $('credit-preview').textContent = change === null ? 'Enter a whole number.' : change === 0 ? 'Nothing would change.' : `The balance goes from ${user.balance} to ${user.balance + change}.`;
+        $('credit-save').disabled = !change;
+      };
+      $('credit-action').addEventListener('change', preview); $('credit-amount').addEventListener('input', preview);
+      preview();
+      $('credit-save').addEventListener('click', () => busy($('credit-save'), async () => {
+        const change = delta();
+        if (!change) return;
+        if (change < 0 && !confirm(`Remove ${-change} credit${change === -1 ? '' : 's'} from ${user.email}?`)) return;
+        const { data, error } = await db.rpc('admin_adjust_credits', { p_user_id: user.id, p_delta: change, p_note: $('credit-note').value.trim() || null });
+        if (error) { toast(explain(error), true); return; }
+        user.balance = data;
+        toast(`Balance is now ${data}`);
+        load();
+      }));
+    };
+    const load = async () => {
+      const { data, error } = await db.rpc('admin_credit_history', { p_user_id: user.id, p_limit: 30 });
+      if (error) { toast(explain(error), true); draw([]); return; }
+      draw(data);
+    };
+    draw(null);
+    load();
+  }
+
+  // ------------------------------------------------------------------ auth
+  function showAuth(step) {
+    $('app').classList.add('hidden'); $('auth').classList.remove('hidden');
+    ['step-email', 'step-code', 'step-denied'].forEach((id) => $(id).classList.toggle('hidden', id !== step));
+  }
+
+  async function enter(session) {
+    const { data: isAdmin, error } = await db.rpc('is_admin');
+    if (error || !isAdmin) { $('denied-email').textContent = session.user.email; showAuth('step-denied'); return; }
+    $('auth').classList.add('hidden'); $('app').classList.remove('hidden');
+    $('toast').classList.add('hidden');
+    $('who').textContent = session.user.email;
+    refreshRefundCount();
+    setView('overview');
+  }
+
+  let pendingEmail = '';
+  $('signin').addEventListener('click', (event) => busy(event.target, async () => {
+    const email = $('email').value.trim().toLowerCase();
+    const password = $('password').value;
+    if (!email || !password) { toast('Enter your email and password.', true); return; }
+    const { data, error } = await db.auth.signInWithPassword({ email, password });
+    if (error) { toast('Wrong email or password.', true); return; }
+    $('password').value = '';
+    await enter(data.session);
+  }));
+  // The reset code is emailed to the account's own address and to nowhere else, and the
+  // answer on screen is the same whether or not the address exists.
+  $('forgot').addEventListener('click', async (event) => {
+    event.preventDefault();
+    pendingEmail = $('email').value.trim().toLowerCase();
+    if (!/^\S+@\S+\.\S+$/.test(pendingEmail)) { toast('Type the admin email first.', true); return; }
+    const { error } = await db.auth.resetPasswordForEmail(pendingEmail);
+    if (error && error.status === 429) { toast('Too many requests. Wait a minute and try again.', true); return; }
+    $('sent-to').textContent = pendingEmail; showAuth('step-code'); $('code').focus();
+  });
+  $('reset').addEventListener('click', (event) => busy(event.target, async () => {
+    const password = $('new-password').value;
+    if (password.length < 10) { toast('The new password needs at least 10 characters.', true); return; }
+    const { error } = await db.auth.verifyOtp({ email: pendingEmail, token: $('code').value.trim(), type: 'recovery' });
+    if (error) { toast('That code is not right or has expired.', true); return; }
+    const changed = await db.auth.updateUser({ password });
+    if (changed.error) { toast(changed.error.message, true); return; }
+    $('code').value = ''; $('new-password').value = '';
+    toast('Password changed.');
+    const { data } = await db.auth.getSession();
+    await enter(data.session);
+  }));
+  $('password').addEventListener('keydown', (event) => { if (event.key === 'Enter') $('signin').click(); });
+  $('email').addEventListener('keydown', (event) => { if (event.key === 'Enter') $('password').focus(); });
+  $('back').addEventListener('click', (event) => { event.preventDefault(); showAuth('step-email'); });
+  const signOut = async () => { await db.auth.signOut(); $('code').value = ''; $('password').value = ''; showAuth('step-email'); };
+  $('signout').addEventListener('click', signOut); $('denied-out').addEventListener('click', signOut);
+  document.querySelectorAll('.nav[data-view]').forEach((button) => button.addEventListener('click', () => setView(button.dataset.view)));
+  $('veil').addEventListener('mousedown', (event) => { if (event.target === $('veil')) $('veil').classList.add('hidden'); });
+
+  db.auth.getSession().then(({ data }) => (data.session ? enter(data.session) : showAuth('step-email')));
+})();
+</script>
+</body>
+</html>
